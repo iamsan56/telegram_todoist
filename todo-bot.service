@@ -1,0 +1,13 @@
+[Unit]
+Description=Telegram To-Do Bot
+After=network.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/telegram_todoist
+ExecStart=/home/ubuntu/telegram_todoist/venv/bin/python main.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
