@@ -167,14 +167,14 @@ html,body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;
   </div>
 
   <div class="stats">
-    <div class="stat"><div class="stat-n cyan" id="s-today">0</div><div class="stat-l">Due Today</div></div>
+    <div class="stat"><div class="stat-n cyan" id="s-today">0</div><div class="stat-l">Pending</div></div>
     <div class="stat"><div class="stat-n rose" id="s-overdue">0</div><div class="stat-l">Overdue</div></div>
     <div class="stat"><div class="stat-n emerald" id="s-done">0</div><div class="stat-l">Done</div></div>
   </div>
 
   <div class="tabs-wrap">
     <div class="tabs">
-      <div class="tab active" onclick="showTab('today')">📅 Today</div>
+      <div class="tab active" onclick="showTab('pending')">📋 Pending</div>
       <div class="tab" onclick="showTab('projects')">📂 Projects</div>
       <div class="tab" onclick="showTab('studies')">📚 Studies</div>
       <div class="tab" onclick="showTab('labs')">🧪 Labs</div>
@@ -208,8 +208,9 @@ html,body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;
           <option value="studies">📚 Studies</option>
           <option value="labs">🧪 Labs</option>
         </select>
-        <input type="date" id="task-due" class="m-input">
+        <input type="datetime-local" id="task-due" class="m-input">
       </div>
+      <input type="hidden" id="task-id-hidden">
       <div id="subject-row" class="m-row" style="display:none">
         <select id="task-subject" class="m-input"></select>
       </div>
@@ -242,7 +243,7 @@ if(tg){tg.ready();tg.expand();}
 const LAMBDA_URL = 'https://kwhhu2dlepvm3rmcgyjruuyq7u0lgzrw.lambda-url.eu-north-1.on.aws/';
 const URL_PARAMS = new URLSearchParams(window.location.search);
 let DATA = null;
-let activeTab = 'today';
+let activeTab = 'pending';
 
 document.getElementById('date-str').textContent = new Date().toLocaleDateString('en-IN',{weekday:'long',day:'numeric',month:'long',year:'numeric'});
 const hr = new Date().getHours();
@@ -283,8 +284,10 @@ function renderAll(){
   document.getElementById('ring').style.strokeDashoffset = circ-(circ*pct/100);
   document.getElementById('ring-pct').textContent = pct+'%';
   // Stats
-  document.getElementById('s-today').textContent = d.today_count||0;
-  document.getElementById('s-overdue').textContent = d.overdue_count||0;
+  document.getElementById('s-today').textContent = d.pending_count||0;
+  const todayDateStr = new Date().toISOString().slice(0,10);
+  const overdue_count = (d.pending_tasks||[]).filter(t => t.due_date && t.due_date.slice(0,10) < todayDateStr).length;
+  document.getElementById('s-overdue').textContent = overdue_count;
   document.getElementById('s-done').textContent = d.completed||0;
   // Tabs
   showTab(activeTab);
@@ -298,9 +301,12 @@ function setModalTab(mode){
   modalMode = mode;
   document.getElementById('mtab-task').classList.toggle('active', mode==='task');
   document.getElementById('mtab-note').classList.toggle('active', mode==='note');
-  document.getElementById('task-fields').style.display = mode==='task' ? 'block' : 'none';
-  document.getElementById('task-title').placeholder = mode==='task' ? 'What needs to be done?' : 'Write your note here...';
-  document.getElementById('btn-save').textContent = mode==='task' ? 'Save Task' : 'Save Note';
+  document.getElementById('task-fields').style.display = mode==='task' || mode==='edit_task' ? 'block' : 'none';
+  document.getElementById('task-title').placeholder = mode==='task' || mode==='edit_task' ? 'What needs to be done?' : 'Write your note here...';
+  
+  if (mode === 'task') document.getElementById('btn-save').textContent = 'Save Task';
+  else if (mode === 'edit_task') document.getElementById('btn-save').textContent = 'Update Task';
+  else document.getElementById('btn-save').textContent = 'Save Note';
 }
 
 const STUDY_SUBS = ["BECE406E - FBSD", "BECE305L - AME", "BECE306L - DCS", "BECE355L - ACC", "BSTS301P - STS", "BECE301L - DSP", "BECE302L - CS"];
@@ -359,18 +365,25 @@ async function saveItem() {
   btn.style.opacity = '0.5';
 
   try {
-    if (modalMode === 'task') {
+    if (modalMode === 'task' || modalMode === 'edit_task') {
       const cat = document.getElementById('task-cat').value;
       const due = document.getElementById('task-due').value;
       const sub = document.getElementById('task-subject').value;
       const contId = document.getElementById('task-container').value;
       let finalTitle = title;
-      if ((cat === 'studies' || cat === 'labs') && sub) {
+      if (modalMode === 'task' && (cat === 'studies' || cat === 'labs') && sub) {
         finalTitle = sub + " - " + title;
       }
       let payload = { chat_id: chatId, title: finalTitle, category: cat, due_date: due };
       if (contId) payload.project_id = parseInt(contId);
-      await fetchApi('add_task', payload);
+      else payload.project_id = null;
+      
+      if (modalMode === 'edit_task') {
+        payload.task_id = parseInt(document.getElementById('task-id-hidden').value);
+        await fetchApi('update_task', payload);
+      } else {
+        await fetchApi('add_task', payload);
+      }
     } else {
       await fetchApi('add_note', { chat_id: chatId, content: title });
     }
@@ -387,9 +400,36 @@ async function saveItem() {
   } catch(e) {
     alert(e.message);
   } finally {
-    btn.textContent = modalMode === 'task' ? 'Save Task' : 'Save Note';
+    const m = modalMode;
+    btn.textContent = m === 'task' ? 'Save Task' : m === 'edit_task' ? 'Update Task' : 'Save Note';
     btn.style.opacity = '1';
   }
+}
+
+function editTask(id) {
+  let t = null;
+  ['projects', 'studies', 'labs', 'general'].forEach(cat => {
+    if(DATA.categories[cat]) {
+      const found = DATA.categories[cat].find(x => x.id === id);
+      if(found) t = found;
+    }
+  });
+  if(!t) return;
+  
+  modalMode = 'edit_task';
+  document.getElementById('mtab-task').classList.add('active');
+  document.getElementById('mtab-note').classList.remove('active');
+  document.getElementById('task-fields').style.display = 'block';
+  
+  document.getElementById('task-id-hidden').value = t.id;
+  document.getElementById('task-title').value = t.title;
+  document.getElementById('task-cat').value = t.category || 'general';
+  updateSubjectOptions();
+  document.getElementById('task-container').value = t.project_id || '';
+  document.getElementById('task-due').value = t.due_date || '';
+  
+  document.getElementById('btn-save').textContent = 'Update Task';
+  openModal();
 }
 
 async function completeTask(id) {
@@ -440,7 +480,7 @@ function showTab(tab){
   const el = document.getElementById('content');
   if(!d){el.innerHTML='';return;}
 
-  if(tab==='today') el.innerHTML = renderTodayTab(d);
+  if(tab==='pending') el.innerHTML = renderPendingTab(d);
   else if(tab==='projects') el.innerHTML = renderCatTab(d,'projects','📂','Projects','url(#grad-proj)','indigo');
   else if(tab==='studies') el.innerHTML = renderCatTab(d,'studies','📚','Studies','url(#grad-study)','cyan');
   else if(tab==='labs') el.innerHTML = renderCatTab(d,'labs','🧪','Labs','url(#grad-lab)','emerald');
@@ -449,16 +489,26 @@ function showTab(tab){
   else if(tab==='notes') el.innerHTML = renderNotesTab(d);
 }
 
-function renderTodayTab(d){
-  const today = d.today_tasks||[];
-  const overdue = d.overdue_tasks||[];
+function renderPendingTab(d){
+  const pending = d.pending_tasks||[];
+  const today = new Date().toISOString().slice(0,10);
+  
+  const overdue = pending.filter(t => {
+      const dt = t.due_date ? t.due_date.slice(0,10) : null;
+      return dt && dt < today;
+  });
+  const notOverdue = pending.filter(t => {
+      const dt = t.due_date ? t.due_date.slice(0,10) : null;
+      return !dt || dt >= today;
+  });
+
   let html = '';
   if(overdue.length){
     html += `<div class="sec-card"><div class="sec-hdr"><div class="sec-title" style="color:var(--rose)">🔴 Overdue <span class="sec-badge" style="background:rgba(251,113,133,.15);color:var(--rose)">${overdue.length}</span></div></div>`;
     html += overdue.map(t=>taskRow(t,'rose')).join('')+'</div>';
   }
-  html += `<div class="sec-card"><div class="sec-hdr"><div class="sec-title" style="color:var(--cyan)">📅 Due Today <span class="sec-badge" style="background:rgba(34,211,238,.12);color:var(--cyan)">${today.length}</span></div></div>`;
-  html += today.length ? today.map(t=>taskRow(t,'cyan')).join('') : '<div class="empty">✅ Nothing due today!</div>';
+  html += `<div class="sec-card"><div class="sec-hdr"><div class="sec-title" style="color:var(--cyan)">📋 All Pending Tasks <span class="sec-badge" style="background:rgba(34,211,238,.12);color:var(--cyan)">${notOverdue.length}</span></div></div>`;
+  html += notOverdue.length ? notOverdue.map(t=>taskRow(t,'cyan')).join('') : '<div class="empty">✅ All caught up!</div>';
   html += '</div>';
   return html;
 }
@@ -538,12 +588,21 @@ function renderContainersTab(d){
 
 function taskRow(t,cls){
   const pct=t.progress||0;
-  const due=t.due_date?`<span class="overdue-badge">${t.due_date}</span>`:'<span style="color:var(--muted);font-size:11px">No due date</span>';
+  const dispDue = t.due_date ? t.due_date.replace('T',' ') : '';
+  const due=dispDue?`<span class="overdue-badge">${dispDue}</span>`:'<span style="color:var(--muted);font-size:11px">No due date</span>';
+  
+  let cName = '';
+  if(t.project_id && DATA && DATA.containers) {
+      const c = DATA.containers.find(x => x.id === t.project_id);
+      if(c) cName = `<span style="font-size:10px;background:rgba(255,255,255,0.08);color:var(--muted);padding:2px 5px;border-radius:4px;margin-right:6px;">📦 ${escHtml(c.title)}</span>`;
+  }
+  let catName = t.category ? `<span style="font-size:10px;background:rgba(255,255,255,0.08);color:var(--muted);padding:2px 5px;border-radius:4px;margin-right:6px;text-transform:capitalize;">${escHtml(t.category)}</span>` : '';
+  
   return `<div class="task">
     <div class="task-icon" style="background:var(--surface2);cursor:pointer;user-select:none" onclick="completeTask(${t.id})" title="Mark Complete">${statusIcon(t)}</div>
-    <div class="task-body">
+    <div class="task-body" onclick="editTask(${t.id})" style="cursor:pointer" title="Edit Task">
       <div class="task-title">${escHtml(t.title)}</div>
-      <div class="task-sub">${due}</div>
+      <div class="task-sub" style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:2px;">${catName}${cName}${due}</div>
     </div>
     <div class="task-right">
       <div class="task-pct" style="color:var(--${cls})">${pct}%</div>
@@ -566,8 +625,10 @@ function statusIcon(t){
   if(t.status==='completed') return '✅';
   if(t.status==='in_progress') return '🔄';
   const today=new Date().toISOString().slice(0,10);
-  if(t.due_date&&t.due_date<today) return '🔴';
-  if(t.due_date&&t.due_date===today) return '🟡';
+  // due_date may be 'YYYY-MM-DD' or 'YYYY-MM-DDTHH:MM' — compare only the date part
+  const dueDatePart = t.due_date ? t.due_date.slice(0,10) : null;
+  if(dueDatePart && dueDatePart<today) return '🔴';
+  if(dueDatePart && dueDatePart===today) return '🟡';
   return '⚪';
 }
 
@@ -655,9 +716,13 @@ def status_icon(status, due_date=None):
 def fmt_date(d):
     if not d: return ''
     try:
+        # Handle both 'YYYY-MM-DD' and 'YYYY-MM-DDTHH:MM'
+        if 'T' in d:
+            dt = datetime.strptime(d, '%Y-%m-%dT%H:%M')
+            return dt.strftime('%d %b %H:%M')
         return datetime.strptime(d, '%Y-%m-%d').strftime('%d %b')
     except Exception:
-        return d
+        return d.replace('T', ' ')
 
 # Map button labels → category keys
 CATEGORY_MAP = {
@@ -790,12 +855,27 @@ def handle_session(chat_id, text, session):
         due_date = None
         if text.strip() != "⏭️ Skip":
             try:
-                datetime.strptime(text.strip(), '%Y-%m-%d')
+                dt = datetime.strptime(text.strip(), '%Y-%m-%d')
                 due_date = text.strip()
+                task_id = db.add_task(chat_id, task_title, category=cat, due_date=due_date)
+                data['task_id'] = task_id
+                data['year'] = str(dt.year)
+                data['month'] = f"{dt.month:02d}"
+                data['day'] = f"{dt.day:02d}"
+                db.set_session(chat_id, 'due:enter_hour', data=data)
+                hours = [
+                    ["00", "01", "02", "03", "04", "05"],
+                    ["06", "07", "08", "09", "10", "11"],
+                    ["12", "13", "14", "15", "16", "17"],
+                    ["18", "19", "20", "21", "22", "23"],
+                    ["⏭️ Skip Time", "❌ Cancel"]
+                ]
+                send_message(chat_id, "Date set! Select Hour (24h format):", keyboard=make_keyboard(hours))
+                return True
             except:
                 pass
         
-        task_id = db.add_task(chat_id, task_title, category=cat, due_date=due_date)
+        task_id = db.add_task(chat_id, task_title, category=cat, due_date=None)
         db.clear_session(chat_id)
         emoji = {'projects':'📂','studies':'📚','labs':'🧪','general':'✅'}.get(cat, '✅')
         send_message(chat_id,
@@ -965,12 +1045,27 @@ def handle_session(chat_id, text, session):
         due_date = None
         if text.strip() != "⏭️ Skip":
             try:
-                datetime.strptime(text.strip(), '%Y-%m-%d')
+                dt = datetime.strptime(text.strip(), '%Y-%m-%d')
                 due_date = text.strip()
+                task_id = db.add_task(chat_id, task_name, category=cat, project_id=proj_id, due_date=due_date)
+                data['task_id'] = task_id
+                data['year'] = str(dt.year)
+                data['month'] = f"{dt.month:02d}"
+                data['day'] = f"{dt.day:02d}"
+                db.set_session(chat_id, 'due:enter_hour', data=data)
+                hours = [
+                    ["00", "01", "02", "03", "04", "05"],
+                    ["06", "07", "08", "09", "10", "11"],
+                    ["12", "13", "14", "15", "16", "17"],
+                    ["18", "19", "20", "21", "22", "23"],
+                    ["⏭️ Skip Time", "❌ Cancel"]
+                ]
+                send_message(chat_id, "Date set! Select Hour (24h format):", keyboard=make_keyboard(hours))
+                return True
             except:
                 pass
         
-        task_id = db.add_task(chat_id, task_name, category=cat, project_id=proj_id, due_date=due_date)
+        task_id = db.add_task(chat_id, task_name, category=cat, project_id=proj_id, due_date=None)
         db.clear_session(chat_id)
         send_message(chat_id, f"✅ Task added to container!\n\n<b>{task_name}</b> [ID: {task_id}]", keyboard={'remove_keyboard': True})
         return True
@@ -1067,13 +1162,86 @@ def handle_session(chat_id, text, session):
         if not day.isdigit():
             send_message(chat_id, "Please select a valid day:", keyboard=cancel_keyboard())
             return True
+        data['day'] = day
+        db.set_session(chat_id, 'due:enter_hour', data=data)
+        hours = [
+            ["00", "01", "02", "03", "04", "05"],
+            ["06", "07", "08", "09", "10", "11"],
+            ["12", "13", "14", "15", "16", "17"],
+            ["18", "19", "20", "21", "22", "23"],
+            ["⏭️ Skip Time", "❌ Cancel"]
+        ]
+        send_message(chat_id, "Select Hour (24h format):", keyboard=make_keyboard(hours))
+        return True
+
+    if state == 'due:enter_hour':
+        hour = text.strip()
+        if hour == "⏭️ Skip Time":
+            year = data.get('year')
+            month = data.get('month')
+            day = data.get('day')
+            due_date = f"{year}-{month}-{day}"
+            task_id = data.get('task_id')
+            db.clear_session(chat_id)
+            if db.set_due_date(chat_id, task_id, due_date):
+                send_message(chat_id, f"📅 Due date set: <b>{fmt_date(due_date)}</b> for task {task_id}", keyboard={'remove_keyboard': True})
+            else:
+                send_message(chat_id, f"❌ Task {task_id} not found.", keyboard={'remove_keyboard': True})
+            return True
+
+        if not hour.isdigit() or not (0 <= int(hour) <= 23):
+            send_message(chat_id, "Please select a valid hour:", keyboard=cancel_keyboard())
+            return True
+            
+        data['hour'] = hour
+        db.set_session(chat_id, 'due:enter_minute', data=data)
+        mins = [
+            ["00", "15", "30", "45"],
+            ["✏️ Custom", "❌ Cancel"]
+        ]
+        send_message(chat_id, "Select Minute:", keyboard=make_keyboard(mins))
+        return True
+
+    if state == 'due:enter_minute':
+        minute = text.strip()
+        if minute == "✏️ Custom":
+            db.set_session(chat_id, 'due:enter_minute_custom', data=data)
+            send_message(chat_id, "Type your minute (0-59):", keyboard=cancel_keyboard())
+            return True
+        if not minute.isdigit() or not (0 <= int(minute) <= 59):
+            send_message(chat_id, "Please select a valid minute:", keyboard=cancel_keyboard())
+            return True
+            
         year = data.get('year')
         month = data.get('month')
-        due_date = f"{year}-{month}-{day}"
+        day = data.get('day')
+        hour = data.get('hour')
+        due_date = f"{year}-{month}-{day}T{hour}:{int(minute):02d}"
+        
         task_id = data.get('task_id')
         db.clear_session(chat_id)
         if db.set_due_date(chat_id, task_id, due_date):
-            send_message(chat_id, f"📅 Due date set: <b>{fmt_date(due_date)}</b> for task {task_id}", keyboard={'remove_keyboard': True})
+            send_message(chat_id, f"📅 Due date & time set: <b>{due_date.replace('T', ' ')}</b> for task {task_id}", keyboard={'remove_keyboard': True})
+        else:
+            send_message(chat_id, f"❌ Task {task_id} not found.", keyboard={'remove_keyboard': True})
+        return True
+
+    if state == 'due:enter_minute_custom':
+        minute = text.strip()
+        if not minute.isdigit() or not (0 <= int(minute) <= 59):
+            send_message(chat_id, "Please type a valid minute (0-59):", keyboard=cancel_keyboard())
+            return True
+            
+        year = data.get('year')
+        month = data.get('month')
+        day = data.get('day')
+        hour = data.get('hour')
+        due_date = f"{year}-{month}-{day}T{hour}:{int(minute):02d}"
+        
+        task_id = data.get('task_id')
+        db.clear_session(chat_id)
+        if db.set_due_date(chat_id, task_id, due_date):
+            send_message(chat_id, f"📅 Due date & time set: <b>{due_date.replace('T', ' ')}</b> for task {task_id}", keyboard={'remove_keyboard': True})
         else:
             send_message(chat_id, f"❌ Task {task_id} not found.", keyboard={'remove_keyboard': True})
         return True
@@ -1747,7 +1915,9 @@ def lambda_handler(event, context):
         # WIDGET & WEB APP API ENDPOINTS (GET)
         # ─────────────────────────────────────────────
         query_params = event.get('queryStringParameters') or {}
-        action = query_params.get('action')
+        # For HTTP requests, action comes from query params.
+        # For EventBridge cron triggers, action is in the event payload directly.
+        action = query_params.get('action') or event.get('action')
         
         if action == 'webapp':
             html = get_webapp_html()
@@ -1778,8 +1948,7 @@ def lambda_handler(event, context):
                     }
 
                 all_safe = [safe_task(t) for t in all_tasks]
-                today_tasks   = [t for t in all_safe if t['due_date'] == today_str and t['status'] != 'completed']
-                overdue_tasks = [t for t in all_safe if t['due_date'] and t['due_date'] < today_str and t['status'] != 'completed']
+                pending_tasks = [t for t in all_safe if t['status'] != 'completed']
                 completed_count = len([t for t in all_safe if t['status'] == 'completed'])
                 total = len(all_safe)
                 overall_pct = round(completed_count / total * 100) if total > 0 else 0
@@ -1807,10 +1976,8 @@ def lambda_handler(event, context):
                     'statusCode': 200,
                     'headers': {'Content-Type': 'application/json', 'Access-Control-Allow-Origin': '*'},
                     'body': json.dumps({
-                        'today_count':   len(today_tasks),
-                        'today_tasks':   today_tasks,
-                        'overdue_count': len(overdue_tasks),
-                        'overdue_tasks': overdue_tasks,
+                        'pending_count': len(pending_tasks),
+                        'pending_tasks': pending_tasks,
                         'overall_pct':   overall_pct,
                         'completed':     completed_count,
                         'total_pending': total - completed_count,
@@ -1828,7 +1995,7 @@ def lambda_handler(event, context):
                     'body': json.dumps({'error': str(we), 'trace': traceback.format_exc()})
                 }
 
-        elif action in ('add_task', 'add_note', 'complete_task', 'delete_note', 'delete_task', 'delete_container') and http_method == 'POST':
+        elif action in ('add_task', 'add_note', 'complete_task', 'delete_note', 'delete_task', 'delete_container', 'update_task') and http_method == 'POST':
             try:
                 body = json.loads(event.get('body', '{}'))
                 req_chat_id = int(body.get('chat_id'))
@@ -1861,6 +2028,15 @@ def lambda_handler(event, context):
                 elif action == 'delete_container':
                     proj_id = int(body.get('proj_id'))
                     db.delete_project(req_chat_id, proj_id)
+                    
+                elif action == 'update_task':
+                    task_id = int(body.get('task_id'))
+                    title = body.get('title')
+                    due_date = body.get('due_date')
+                    if not due_date: due_date = None
+                    proj_id = body.get('project_id')
+                    category = body.get('category')
+                    db.update_task(req_chat_id, task_id, title=title, due_date=due_date, project_id=proj_id, category=category)
                 
                 return {
                     'statusCode': 200,
@@ -1879,7 +2055,42 @@ def lambda_handler(event, context):
         # CRON REMINDERS (AWS EventBridge or HTTP GET)
         # ─────────────────────────────────────────────
         event_source = event.get('source', '')
-        if event_source == 'aws.events' or action == 'cron':
+        
+        if action == 'minute_cron':
+            chat_id = int(os.environ.get('ALLOWED_CHAT_ID', 0))
+            if chat_id:
+                # Use IST (UTC+5:30) for comparison, same as how tasks are set
+                from datetime import timezone, timedelta as td
+                IST = timezone(td(hours=5, minutes=30))
+                now = datetime.now(IST).replace(tzinfo=None)
+                all_tasks = db.get_all_tasks(chat_id)
+                for t in all_tasks:
+                    if t.get('status') == 'completed': continue
+                    due_date_str = t.get('due_date')
+                    if not due_date_str or 'T' not in due_date_str: continue
+                    try:
+                        due_dt = datetime.strptime(due_date_str, '%Y-%m-%dT%H:%M')
+                        delta = due_dt - now
+                        hours_left = delta.total_seconds() / 3600
+                        
+                        # Each reminder fires ONLY in its own exclusive window:
+                        # 24h  → fires when 23h < hours_left <= 24h
+                        # 1.5h → fires when 1h  < hours_left <= 1.5h
+                        # 30m  → fires when 0   < hours_left <= 0.5h
+                        if 0 < hours_left <= 0.5 and not t.get('reminded_30m'):
+                            send_message(chat_id, f"🚨 <b>URGENT — 30 Minutes Left!</b>\n\n📋 {t.get('title')}\n⏰ Due: {due_date_str.replace('T', ' ')}")
+                            db.set_reminder_flag(chat_id, t.get('task_id'), 'reminded_30m')
+                        elif 1.0 < hours_left <= 1.5 and not t.get('reminded_90m'):
+                            send_message(chat_id, f"🔔 <b>Reminder — 1.5 Hours Left</b>\n\n📋 {t.get('title')}\n⏰ Due: {due_date_str.replace('T', ' ')}")
+                            db.set_reminder_flag(chat_id, t.get('task_id'), 'reminded_90m')
+                        elif 23.0 < hours_left <= 24.0 and not t.get('reminded_24h'):
+                            send_message(chat_id, f"🔔 <b>Reminder — 24 Hours Left</b>\n\n📋 {t.get('title')}\n⏰ Due: {due_date_str.replace('T', ' ')}")
+                            db.set_reminder_flag(chat_id, t.get('task_id'), 'reminded_24h')
+                    except Exception as e:
+                        print(f"cron parse error {e}")
+            return {'statusCode': 200, 'body': 'Minute cron executed'}
+
+        if action == 'daily_summary' or action == 'cron' or (event_source == 'aws.events' and action != 'minute_cron'):
             chat_id = int(os.environ.get('ALLOWED_CHAT_ID', 0))
             if chat_id:
                 import random

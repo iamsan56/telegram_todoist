@@ -180,6 +180,50 @@ def set_due_date(chat_id, task_id, due_date):
         print(f"set_due_date error: {e}")
         return False
 
+def set_reminder_flag(chat_id, task_id, flag_name):
+    try:
+        get_table().update_item(
+            Key={'chat_id': str(chat_id), 'sk': f'TASK#{task_id}'},
+            UpdateExpression=f'SET {flag_name}=:v',
+            ExpressionAttributeValues={':v': True},
+            ConditionExpression='attribute_exists(sk)'
+        )
+        return True
+    except Exception as e:
+        print(f"set_reminder_flag error: {e}")
+        return False
+
+def update_task(chat_id, task_id, title=None, due_date=None, project_id=None, category=None):
+    try:
+        expr_parts = []
+        vals = {}
+        if title is not None:
+            expr_parts.append('title=:t')
+            vals[':t'] = title
+        if due_date is not None:
+            expr_parts.append('due_date=:d')
+            vals[':d'] = due_date if due_date else None
+        if project_id is not None:
+            expr_parts.append('project_id=:p')
+            vals[':p'] = int(project_id) if project_id else None
+        if category is not None:
+            expr_parts.append('category=:c')
+            vals[':c'] = category
+            
+        if not expr_parts:
+            return True
+            
+        get_table().update_item(
+            Key={'chat_id': str(chat_id), 'sk': f'TASK#{task_id}'},
+            UpdateExpression='SET ' + ', '.join(expr_parts),
+            ExpressionAttributeValues=vals,
+            ConditionExpression='attribute_exists(sk)'
+        )
+        return True
+    except Exception as e:
+        print(f"update_task error: {e}")
+        return False
+
 def delete_task(chat_id, task_id):
     try:
         get_table().delete_item(Key={'chat_id': str(chat_id), 'sk': f'TASK#{task_id}'})
