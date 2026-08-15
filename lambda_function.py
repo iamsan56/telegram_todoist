@@ -84,8 +84,9 @@ html,body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;
 .pbar-pct{font-size:12px;font-weight:600;min-width:32px;text-align:right}
 
 /* TASK ITEMS */
-.task{display:flex;align-items:center;gap:12px;padding:13px 18px;border-top:1px solid var(--border);transition:background .15s}
+.task{display:flex;align-items:center;gap:12px;padding:13px 18px;border-top:1px solid var(--border);transition:all .15s}
 .task:active{background:var(--surface2)}
+.task.moving{background:rgba(34,211,238,0.1)!important;box-shadow:inset 4px 0 0 var(--cyan)}
 .task-icon{width:32px;height:32px;border-radius:10px;display:flex;align-items:center;justify-content:center;font-size:15px;flex-shrink:0}
 .task-body{flex:1;min-width:0}
 .task-title{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -175,10 +176,10 @@ html,body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;
   <div class="tabs-wrap">
     <div class="tabs">
       <div class="tab active" onclick="showTab('pending')">📋 Pending</div>
-      <div class="tab" onclick="showTab('projects')">📂 Projects</div>
-      <div class="tab" onclick="showTab('studies')">📚 Studies</div>
-      <div class="tab" onclick="showTab('labs')">🧪 Labs</div>
-      <div class="tab" onclick="showTab('general')">✅ General</div>
+      <div class="tab sortable-tab" data-cat="projects" onclick="showTab('projects')">📂 Projects</div>
+      <div class="tab sortable-tab" data-cat="studies" onclick="showTab('studies')">📚 Studies</div>
+      <div class="tab sortable-tab" data-cat="labs" onclick="showTab('labs')">🧪 Labs</div>
+      <div class="tab sortable-tab" data-cat="general" onclick="showTab('general')">✅ General</div>
       <div class="tab" onclick="showTab('containers')">📦 Containers</div>
       <div class="tab" onclick="showTab('notes')">📝 Notes</div>
     </div>
@@ -256,6 +257,75 @@ function getChatId(){
   // Fallback: Telegram WebApp initData
   if(tg&&tg.initDataUnsafe&&tg.initDataUnsafe.user) return tg.initDataUnsafe.user.id;
   return null;
+}
+
+let movingTaskId = null;
+
+function toggleMoveMode(e, taskId) {
+    if (e) e.stopPropagation();
+    if (movingTaskId === taskId) {
+        movingTaskId = null;
+    } else {
+        movingTaskId = taskId;
+    }
+    renderAll();
+}
+
+async function handleTaskTap(e, targetTaskId) {
+    if (movingTaskId) {
+        if (e) e.stopPropagation();
+        if (movingTaskId === targetTaskId) {
+            movingTaskId = null;
+            renderAll();
+            return;
+        }
+        
+        // Calculate new order
+        const pendingNodes = Array.from(document.querySelectorAll('#content .task[data-id]'));
+        let taskIds = pendingNodes.map(node => parseInt(node.dataset.id)).filter(id => !isNaN(id));
+        
+        // Remove movingTaskId from its current position
+        taskIds = taskIds.filter(id => id !== movingTaskId);
+        
+        // Insert movingTaskId BEFORE targetTaskId
+        const targetIndex = taskIds.indexOf(targetTaskId);
+        if (targetIndex !== -1) {
+            taskIds.splice(targetIndex, 0, movingTaskId);
+        } else {
+            taskIds.push(movingTaskId);
+        }
+        
+        const movedId = movingTaskId;
+        movingTaskId = null;
+        
+        document.getElementById('app').classList.add('hidden');
+        document.getElementById('loader').classList.remove('hidden');
+        try {
+            await fetchApi('update_order', { chat_id: getChatId(), task_ids: taskIds });
+            await loadData();
+        } catch(err) {
+            alert("Error moving task: " + err.message);
+            loadData();
+        }
+    } else {
+        editTask(targetTaskId);
+    }
+}
+
+async function handleCategoryTap(category) {
+    if (!movingTaskId) return;
+    const movedId = movingTaskId;
+    movingTaskId = null;
+    
+    document.getElementById('app').classList.add('hidden');
+    document.getElementById('loader').classList.remove('hidden');
+    try {
+        await fetchApi('update_task', { chat_id: getChatId(), task_id: movedId, category: category });
+        await loadData();
+    } catch(err) {
+        alert("Error moving task: " + err.message);
+        loadData();
+    }
 }
 
 async function loadData(){
@@ -473,6 +543,11 @@ async function deleteContainer(id) {
 }
 
 function showTab(tab){
+  if (movingTaskId && ['projects', 'studies', 'labs', 'general'].includes(tab)) {
+      handleCategoryTap(tab);
+      return;
+  }
+  
   activeTab = tab;
   document.querySelectorAll('.tab').forEach(t=>t.classList.remove('active'));
   document.querySelectorAll('.tab').forEach(t=>{if(t.textContent.toLowerCase().includes(tab.slice(0,4))) t.classList.add('active')});
@@ -487,6 +562,13 @@ function showTab(tab){
   else if(tab==='general') el.innerHTML = renderCatTab(d,'general','✅','General','url(#grad-gen)','amber');
   else if(tab==='containers') el.innerHTML = renderContainersTab(d);
   else if(tab==='notes') el.innerHTML = renderNotesTab(d);
+}
+
+async function loadDataSilent(){
+    try {
+        const res = await fetch(LAMBDA_URL+'?action=widget&chat_id='+getChatId());
+        if(res.ok) DATA = await res.json();
+    } catch(e) {}
 }
 
 function renderPendingTab(d){
@@ -538,7 +620,7 @@ function renderCatTab(d,cat,icon,name,grad,cls){
         </div>`;
       const cTasks = pending.filter(t=>t.project_id === c.id);
       if (cTasks.length) {
-          html += cTasks.map(t=>taskRow(t,cls)).join('');
+          html += `<div class="sortable-list">` + cTasks.map(t=>taskRow(t,cls)).join('') + `</div>`;
       } else {
           html += `<div style="font-size:12px;color:var(--muted);padding-left:12px;padding-bottom:6px">(Empty container)</div>`;
       }
@@ -547,7 +629,7 @@ function renderCatTab(d,cat,icon,name,grad,cls){
 
   const standalone = pending.filter(t=>!t.project_id);
   if (standalone.length) {
-      html += standalone.map(t=>taskRow(t,cls)).join('');
+      html += `<div class="sortable-list">` + standalone.map(t=>taskRow(t,cls)).join('') + `</div>`;
   } else if (!conts.length && !pending.length) {
       html += '<div class="empty">🎉 All done!</div>';
   }
@@ -598,9 +680,12 @@ function taskRow(t,cls){
   }
   let catName = t.category ? `<span style="font-size:10px;background:rgba(255,255,255,0.08);color:var(--muted);padding:2px 5px;border-radius:4px;margin-right:6px;text-transform:capitalize;">${escHtml(t.category)}</span>` : '';
   
-  return `<div class="task">
+  const isMoving = movingTaskId === t.id ? ' moving' : '';
+  
+  return `<div class="task${isMoving}" data-id="${t.id}">
+    <div class="drag-handle" onclick="toggleMoveMode(event, ${t.id})" style="cursor:pointer;padding:0 8px 0 2px;color:var(--muted);font-size:20px;user-select:none">≡</div>
     <div class="task-icon" style="background:var(--surface2);cursor:pointer;user-select:none" onclick="completeTask(${t.id})" title="Mark Complete">${statusIcon(t)}</div>
-    <div class="task-body" onclick="editTask(${t.id})" style="cursor:pointer" title="Edit Task">
+    <div class="task-body" onclick="handleTaskTap(event, ${t.id})" style="cursor:pointer" title="Edit Task">
       <div class="task-title">${escHtml(t.title)}</div>
       <div class="task-sub" style="margin-top:4px;display:flex;flex-wrap:wrap;align-items:center;gap:2px;">${catName}${cName}${due}</div>
     </div>
@@ -613,8 +698,8 @@ function taskRow(t,cls){
 }
 
 function taskRowDone(t){
-  return `<div class="task" style="opacity:.45">
-    <div class="task-icon" style="background:rgba(52,211,153,.08)">✅</div>
+  return `<div class="task" data-id="${t.id}" style="opacity:.45">
+    <div class="task-icon" style="background:rgba(52,211,153,.08);margin-left:24px">✅</div>
     <div class="task-body"><div class="task-title" style="text-decoration:line-through">${escHtml(t.title)}</div></div>
     <div class="task-pct" style="color:var(--emerald);font-size:11px;font-weight:700">Done</div>
     <div style="cursor:pointer;font-size:14px;margin-left:8px;padding:4px" onclick="deleteTask(${t.id})" title="Delete Task">🗑️</div>
@@ -1995,7 +2080,7 @@ def lambda_handler(event, context):
                     'body': json.dumps({'error': str(we), 'trace': traceback.format_exc()})
                 }
 
-        elif action in ('add_task', 'add_note', 'complete_task', 'delete_note', 'delete_task', 'delete_container', 'update_task') and http_method == 'POST':
+        elif action in ('add_task', 'add_note', 'complete_task', 'delete_note', 'delete_task', 'delete_container', 'update_task', 'update_order') and http_method == 'POST':
             try:
                 body = json.loads(event.get('body', '{}'))
                 req_chat_id = int(body.get('chat_id'))
@@ -2037,6 +2122,10 @@ def lambda_handler(event, context):
                     proj_id = body.get('project_id')
                     category = body.get('category')
                     db.update_task(req_chat_id, task_id, title=title, due_date=due_date, project_id=proj_id, category=category)
+                    
+                elif action == 'update_order':
+                    task_ids = body.get('task_ids', [])
+                    db.update_task_orders(req_chat_id, task_ids)
                 
                 return {
                     'statusCode': 200,

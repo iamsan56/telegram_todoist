@@ -107,7 +107,15 @@ def get_all_tasks(chat_id):
     resp = get_table().query(
         KeyConditionExpression=Key('chat_id').eq(str(chat_id)) & Key('sk').begins_with('TASK#')
     )
-    return resp.get('Items', [])
+    items = resp.get('Items', [])
+    # Sort by sort_order (default 0), then by presence of due_date, then due_date, then created_at
+    items.sort(key=lambda x: (
+        int(x.get('sort_order', 0)), 
+        0 if x.get('due_date') else 1, 
+        x.get('due_date', ''), 
+        x.get('sk', '')
+    ))
+    return items
 
 def get_tasks_by_category(chat_id, category):
     return [t for t in get_all_tasks(chat_id) if t.get('category') == category]
@@ -230,6 +238,25 @@ def delete_task(chat_id, task_id):
         return True
     except Exception as e:
         print(f"delete_task error: {e}")
+        return False
+
+def update_task_orders(chat_id, task_ids):
+    """
+    Given a list of task_ids in their new visual order,
+    updates their sort_order attribute.
+    """
+    try:
+        table = get_table()
+        for idx, task_id in enumerate(task_ids):
+            table.update_item(
+                Key={'chat_id': str(chat_id), 'sk': f'TASK#{task_id}'},
+                UpdateExpression='SET sort_order = :val',
+                ExpressionAttributeValues={':val': idx},
+                ConditionExpression='attribute_exists(sk)'
+            )
+        return True
+    except Exception as e:
+        print(f"update_task_orders error: {e}")
         return False
 
 # ─────────────────────────────────────────────
