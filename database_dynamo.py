@@ -259,6 +259,23 @@ def update_task_orders(chat_id, task_ids):
         print(f"update_task_orders error: {e}")
         return False
 
+def reset_task_orders(chat_id):
+    try:
+        tasks = get_all_tasks(chat_id)
+        table = get_table()
+        for t in tasks:
+            if 'sort_order' in t and int(t['sort_order']) != 0:
+                table.update_item(
+                    Key={'chat_id': str(chat_id), 'sk': t['sk']},
+                    UpdateExpression='SET sort_order = :val',
+                    ExpressionAttributeValues={':val': 0},
+                    ConditionExpression='attribute_exists(sk)'
+                )
+        return True
+    except Exception as e:
+        print(f"reset_task_orders error: {e}")
+        return False
+
 # ─────────────────────────────────────────────
 # PROJECTS (containers)
 # ─────────────────────────────────────────────

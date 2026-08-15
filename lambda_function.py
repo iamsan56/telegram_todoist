@@ -187,8 +187,9 @@ html,body{background:var(--bg);color:var(--text);font-family:'Inter',sans-serif;
 
   <div class="section" id="content"></div>
 
-  <div class="bottom">
-    <button class="btn" onclick="loadData()">🔄 Refresh</button>
+  <div class="bottom" style="display:flex;gap:10px;">
+    <button class="btn" style="flex:1" onclick="loadData()">🔄 Refresh</button>
+    <button class="btn" style="flex:1;background:var(--surface2);border-color:var(--border);" onclick="resetSort()">📅 Sort by Date</button>
   </div>
 </div>
 
@@ -324,6 +325,19 @@ async function handleCategoryTap(category) {
         await loadData();
     } catch(err) {
         alert("Error moving task: " + err.message);
+        loadData();
+    }
+}
+
+async function resetSort() {
+    if(!confirm('Reset all manual sorting and sort strictly by due date?')) return;
+    document.getElementById('app').classList.add('hidden');
+    document.getElementById('loader').classList.remove('hidden');
+    try {
+        await fetchApi('reset_sort', { chat_id: getChatId() });
+        await loadData();
+    } catch(err) {
+        alert("Error resetting sort: " + err.message);
         loadData();
     }
 }
@@ -2080,7 +2094,7 @@ def lambda_handler(event, context):
                     'body': json.dumps({'error': str(we), 'trace': traceback.format_exc()})
                 }
 
-        elif action in ('add_task', 'add_note', 'complete_task', 'delete_note', 'delete_task', 'delete_container', 'update_task', 'update_order') and http_method == 'POST':
+        elif action in ('add_task', 'add_note', 'complete_task', 'delete_note', 'delete_task', 'delete_container', 'update_task', 'update_order', 'reset_sort') and http_method == 'POST':
             try:
                 body = json.loads(event.get('body', '{}'))
                 req_chat_id = int(body.get('chat_id'))
@@ -2126,6 +2140,9 @@ def lambda_handler(event, context):
                 elif action == 'update_order':
                     task_ids = body.get('task_ids', [])
                     db.update_task_orders(req_chat_id, task_ids)
+                    
+                elif action == 'reset_sort':
+                    db.reset_task_orders(req_chat_id)
                 
                 return {
                     'statusCode': 200,
